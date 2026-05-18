@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>币安合约网格交易</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <script src="https://unpkg.com/chart.js@4/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<div id="app">
+  <aside class="sidebar">
+    <div class="sidebar-logo">⚡ 合约<span>网格</span></div>
+    <nav class="sidebar-nav">
+      <div class="nav-item" :class="{active: page==='dashboard'}" @click="page='dashboard'">
+        <span class="icon">📊</span> 运行监控
+      </div>
+      <div class="nav-item" :class="{active: page==='create'}" @click="page='create'">
+        <span class="icon">➕</span> 创建网格
+      </div>
+      <div class="nav-item" :class="{active: page==='detail'}" @click="page='detail'">
+        <span class="icon">📋</span> 网格详情
+      </div>
+      <div class="nav-item" :class="{active: page==='history'}" @click="page='history'">
+        <span class="icon">📜</span> 历史记录
+      </div>
+      <div class="nav-item" :class="{active: page==='settings'}" @click="page='settings'">
+        <span class="icon">⚙️</span> 系统设置
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      <span class="dot" :class="connected ? 'online' : 'offline'"></span>
+      {{ connected ? '连接正常' : '未连接' }} · {{ testnet ? '测试网' : '实盘' }}
+    </div>
+  </aside>
+
+  <main class="main">
+
+    <!-- ==================== 运行监控 ==================== -->
+    <template v-if="page==='dashboard'">
+      <div class="header-bar">
+        <h1 class="page-title">运行监控</h1>
+        <div class="btn-group">
+          <button class="btn btn-sm btn-primary" @click="page='create'">+ 新建网格</button>
+          <button class="btn btn-sm btn-danger" @click="emergencyStop" :disabled="runningGrids.length===0">
+            ⏹ 一键停止全部
+          </button>
+        </div>
+      </div>
+      <div class="content">
+        <div class="stats-row">
+          <div class="stat-card"><div class="label">总余额 (USDT)</div><div class="value">{{ fmt(balance.total) }}</div></div>
+          <div class="stat-card"><div class="label">可用保证金</div><div class="value">{{ fmt(balance.free) }}</div></div>
+          <div class="stat-card"><div class="label">已用保证金</div><div class="value">{{ fmt(balance.used) }}</div></div>
+          <div class="stat-card"><div class="label">累计总利润</div><div class="value" :class="totalPnl >= 0 ? 'green' : 'red'">{{ totalPnl >= 0 ? '+' : '' }}{{ fmt(totalPnl) }} USDT</div></div>
+        </div>
+
+        <div v-if="runningGrids.length > 0" class="grid-cards">
+          <div v-for="g in runningGrids" :key="g.grid_order_id" class="grid-card" @click="openDetail(g.grid_order_id)">
+            <div class="flex-between">
+              <span class="symbol">{{ g.symbol }}</span>
+              <span class="tag" :class="g.direction">{{ directionLabel(g.direction) }}</span>
+            </div>
+            <div class="info-row mt-8">
+              <span>杠杆 <span class="val">{{ g.leverage }}x</span></span>
+              <span>网格数 <span class="val">{{ g.grid_count }} 格</span></span>
+            </div>
+            <div class="info-row">
+              <span>当前价 <span class="val">{{ fmt(g.current_price) }}</span></span>
+              <span>区间 <span class="val">{{ fmt(g.price_lower) }} - {{ fmt(g.price_upper) }}</span></span>
+            </div>
+            <div class="info-row">
+              <span>总利润 <span class="val" :style="{color: (g.total_pnl||0) >= 0 ? 'var(--green)' : 'var(--red)'}">{{ (g.total_pnl||0) >= 0 ? '+' : '' }}{{ fmt(g.total_pnl||0) }}</span></span>
+              <span>已匹配 <span class="val">{{ g.matched_count || 0 }} / {{ g.grid_count }}</span></span>
+            </div>
+          </div>
+        </div>
+        <div v-else class="card" style="text-align:center;color:var(--text-muted);padding:60px;">
+          <div style="font-size:48px;margin-bottom:16px;">📭</div>
+          <div>暂无运行中的网格</div>
+          <button class="btn btn-primary mt-16" @click="page='create'">创建第一个网格</button>
+        </div>
+      </div>
+    </template>
+
+    <!-- ==================== 创建网格 ==================== -->
+    <template v-if="page==='create'">
+      <div class="header-bar"><h1 class="page-title">创建网格</h1></div>
+      <div class="content">
+        <div class="two-col">
+          <div>
+            <div class="card">
+              <div class="card-title mb-16">📝 策略参数</div>
+              <div class="form-group">
+                <label class="form-label">交易对</label>
+                <select class="form-select" v-model="calcForm.symbol">
+                  <option value="BTCUSDT">BTCUSDT - 比特币</option>
+                  <option value="ETHUSDT">ETHUSDT - 以太坊</option>
+                  <option value="SOLUSDT">SOLUSDT - Solana</option>
+                  <option value="BNBUSDT">BNBUSDT - 币安币</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">投入本金 (USDT)</label>
+                <input class="form-input" type="number" v-model.number="calcForm.investment" step="10" min="10">
+              </div>
+              <div class="form-group">
+                <label class="form-label">杠杆倍数</label>
+                <div class="slider-label"><span>1x</span><span>{{ calcForm.leverage }}x</span><span>75x</span></div>
+                <input type="range" v-model.number="calcForm.leverage" min="1" max="75">
+              </div>
+              <div class="form-group">
+                <label class="form-label">单格收益率</label>
+                <div class="slider-label"><span>0.1%</span><span>{{ calcForm.grid_profit_rate }}%</span><span>5%</span></div>
+                <input type="range" v-model.number="calcForm.grid_profit_rate" min="0.1" max="5" step="0.1">
+              </div>
+              <div class="form-group">
+                <label class="form-label">网格方向</label>
+                <div class="btn-group">
+                  <button class="btn-option" :class="{active:calcForm.direction==='neutral'}" @click="calcForm.direction='neutral'">中性</button>
+                  <button class="btn-option" :class="{active:calcForm.direction==='long'}" @click="calcForm.direction='long'">做多</button>
+                  <button class="btn-option" :class="{active:calcForm.direction==='short'}" @click="calcForm.direction='short'">做空</button>
+                </div>
+              </div>
+              <button class="btn btn-primary" @click="calculateGrid" :disabled="calculating" style="width:100%;margin-top:8px;">
+                {{ calculating ? '计算中...' : '🔍 计算网格' }}
+              </button>
+            </div>
+            <div v-if="calcResult" class="card">
+              <div class="card-title mb-16">⚙️ 手动微调（可选）</div>
+              <div class="form-group">
+                <label class="form-label">价格上限</label>
+                <input class="form-input" type="number" v-model.number="calcResult.price_upper" step="0.1">
+              </div>
+              <div class="form-group">
+                <label class="form-label">价格下限</label>
+                <input class="form-input" type="number" v-model.number="calcResult.price_lower" step="0.1">
+              </div>
+              <div class="form-group">
+                <label class="form-label">止损价</label>
+                <input class="form-input" type="number" v-model.number="calcResult.stop_loss_price" step="0.1">
+              </div>
+              <div class="form-group">
+                <label class="form-label">止盈价</label>
+                <input class="form-input" type="number" v-model.number="calcResult.take_profit_price" step="0.1">
+              </div>
+              <button class="btn btn-secondary" @click="recalculateGrid" style="width:100%;">🔄 重新计算</button>
+            </div>
+          </div>
+          <div>
+            <div v-if="!calcResult" class="card" style="text-align:center;color:var(--text-muted);padding:80px 40px;">
+              <div style="font-size:48px;margin-bottom:16px;">📐</div>
+              <div>在左侧填写参数后点击「计算网格」<br>系统将自动计算最优网格配置</div>
+            </div>
+            <div v-if="calcResult">
+              <div class="card">
+                <div class="card-header">
+                  <span class="card-title">📊 计算结果</span>
+                  <span class="text-muted text-sm">波动率 {{ calcResult.volatility }}%</span>
+                </div>
+                <div class="stats-row" style="grid-template-columns: 1fr 1fr 1fr;">
+                  <div class="stat-card"><div class="label">当前价格</div><div class="value">{{ fmt(calcResult.current_price) }}</div></div>
+                  <div class="stat-card"><div class="label">网格数量</div><div class="value">{{ calcResult.grid_count }} 格</div></div>
+                  <div class="stat-card"><div class="label">每格预估利润</div><div class="value text-green">~{{ fmt(calcResult.grid_pnl_est) }} USDT</div></div>
+                </div>
+                <div class="info-row mb-16">
+                  <span>价格区间</span><span class="val">{{ fmt(calcResult.price_lower) }} ~ {{ fmt(calcResult.price_upper) }}</span>
+                </div>
+                <div class="info-row mb-16">
+                  <span>止损 / 止盈</span>
+                  <span class="val"><span class="text-red">{{ fmt(calcResult.stop_loss_price) }}</span> / <span class="text-green">{{ fmt(calcResult.take_profit_price) }}</span></span>
+                </div>
+                <div class="info-row mb-16">
+                  <span>投入本金 / 杠杆</span>
+                  <span class="val">{{ calcResult.investment }} USDT / {{ calcResult.leverage }}x</span>
+                </div>
+                <button class="btn btn-primary" @click="confirmStart" style="width:100%;margin-top:16px;font-size:16px;padding:14px;">
+                  🚀 启动网格
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="showConfirm" class="modal-overlay" @click.self="showConfirm=false">
+          <div class="modal">
+            <div class="modal-title">⚠️ 确认启动网格</div>
+            <p class="text-muted mb-16">网格创建后将由币安全权执行买卖，无需程序干预。</p>
+            <table style="margin-bottom:16px;">
+              <tr><td class="text-muted" style="padding:6px 12px;">交易对</td><td style="padding:6px 12px;"><strong>{{ calcForm.symbol }}</strong></td></tr>
+              <tr><td class="text-muted" style="padding:6px 12px;">方向</td><td style="padding:6px 12px;">{{ directionLabel(calcForm.direction) }}</td></tr>
+              <tr><td class="text-muted" style="padding:6px 12px;">杠杆</td><td style="padding:6px 12px;color:var(--orange);"><strong>{{ calcForm.leverage }}x</strong></td></tr>
+              <tr><td class="text-muted" style="padding:6px 12px;">本金</td><td style="padding:6px 12px;">{{ calcForm.investment }} USDT</td></tr>
+              <tr><td class="text-muted" style="padding:6px 12px;">区间</td><td style="padding:6px 12px;">{{ fmt(calcResult.price_lower) }} ~ {{ fmt(calcResult.price_upper) }}</td></tr>
+              <tr><td class="text-muted" style="padding:6px 12px;">网格数</td><td style="padding:6px 12px;">{{ calcResult.grid_count }} 格</td></tr>
+            </table>
+            <div v-if="calcForm.leverage >= 20" style="background:var(--red-bg);color:var(--red);padding:10px;border-radius:6px;margin-bottom:16px;font-size:13px;">
+              ⚠️ 高杠杆警告：当前杠杆 {{ calcForm.leverage }}x，爆仓风险较高！
+            </div>
+            <div class="btn-group" style="justify-content:flex-end;">
+              <button class="btn btn-secondary" @click="showConfirm=false">取消</button>
+              <button class="btn btn-primary" @click="startGrid">确认创建</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ==================== 网格详情 ==================== -->
+    <template v-if="page==='detail'">
+      <div class="header-bar">
+        <h1 class="page-title">网格详情</h1>
+        <div class="btn-group">
+          <button class="btn btn-sm btn-secondary" @click="page='dashboard'">← 返回</button>
+        </div>
+      </div>
+      <div class="content" v-if="!detailGrid">
+        <div class="card" style="text-align:center;padding:60px;color:var(--text-muted);">
+          请从运行监控页点击网格卡片查看详情
+        </div>
+      </div>
+      <div class="content" v-if="detailGrid">
+        <div class="detail-two-col">
+          <div>
+            <div class="card">
+              <div class="card-header">
+                <span class="card-title">{{ detailGrid.symbol }} 价格走势</span>
+                <div class="btn-group">
+                  <button class="btn btn-sm btn-secondary" @click="chartPeriod='15m'">15分</button>
+                  <button class="btn btn-sm btn-secondary" @click="chartPeriod='1h'">1时</button>
+                  <button class="btn btn-sm btn-secondary" @click="chartPeriod='4h'">4时</button>
+                </div>
+              </div>
+              <div class="chart-container"><canvas id="priceChart"></canvas></div>
+            </div>
+            <div class="card">
+              <div class="card-title mb-16">📈 利润快照</div>
+              <div class="flex-between mb-16">
+                <span class="text-muted text-sm">最近20条记录</span>
+                <button class="btn btn-sm btn-secondary" @click="saveSnapshot">📸 存快照</button>
+              </div>
+              <div v-if="detailGrid.snapshots && detailGrid.snapshots.length > 0" class="table-wrap">
+                <table>
+                  <thead><tr><th>时间</th><th>总利润</th><th>已匹配</th><th>收益率</th></tr></thead>
+                  <tbody>
+                    <tr v-for="s in detailGrid.snapshots">
+                      <td class="text-muted">{{ timeStr(s.archived_at) }}</td>
+                      <td :class="s.total_pnl >= 0 ? 'text-green' : 'text-red'">{{ fmt(s.total_pnl) }}</td>
+                      <td>{{ s.matched_count }} / {{ s.matched_count + s.unmatched_count }}</td>
+                      <td>{{ (s.grid_profit_rate * 100).toFixed(2) }}%</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div v-else class="text-muted text-sm">暂无快照，点击右上角按钮手动存档</div>
+            </div>
+          </div>
+          <div>
+            <div class="card">
+              <div class="card-title mb-16">ℹ️ 网格信息</div>
+              <div class="form-group">
+                <label class="form-label">订单ID</label><span class="text-muted">{{ detailGrid.grid_order_id }}</span>
+              </div>
+              <div class="form-group"><label class="form-label">状态</label>
+                <span class="tag" :class="detailGrid.status==='running'||detailGrid.status==='WORKING'?'long':'short'">
+                  {{ detailGrid.status === 'running' || detailGrid.status === 'WORKING' ? '运行中' : detailGrid.status }}
+                </span>
+              </div>
+              <div class="form-group"><label class="form-label">杠杆</label><span>{{ detailGrid.leverage }}x</span></div>
+              <div class="form-group"><label class="form-label">类型</label><span>{{ detailGrid.grid_type || '算术' }}</span></div>
+              <div class="form-group"><label class="form-label">价格区间</label><span>{{ fmt(detailGrid.price_lower) }} ~ {{ fmt(detailGrid.price_upper) }}</span></div>
+              <div class="form-group"><label class="form-label">网格数</label><span>{{ detailGrid.grid_count }} 格</span></div>
+              <div class="form-group"><label class="form-label">已匹配 / 未匹配</label>
+                <span><span class="text-green">{{ detailGrid.matched_count || 0 }}</span> / <span class="text-muted">{{ detailGrid.unmatched_count || 0 }}</span></span>
+              </div>
+              <div class="form-group"><label class="form-label">总利润</label>
+                <span :class="(detailGrid.total_pnl||0)>=0?'text-green':'text-red'">{{ (detailGrid.total_pnl||0)>=0?'+':'' }}{{ fmt(detailGrid.total_pnl||0) }} USDT</span>
+              </div>
+              <div class="form-group" v-if="detailGrid.stop_loss_price"><label class="form-label">止损价</label><span class="text-red">{{ fmt(detailGrid.stop_loss_price) }}</span></div>
+              <div class="form-group" v-if="detailGrid.take_profit_price"><label class="form-label">止盈价</label><span class="text-green">{{ fmt(detailGrid.take_profit_price) }}</span></div>
+            </div>
+            <div class="card" v-if="detailGrid.status==='running'||detailGrid.status==='WORKING'">
+              <div class="card-title mb-16">🎮 操作</div>
+              <div class="form-group">
+                <label class="form-label">修改止损价</label>
+                <div class="flex-between gap-8">
+                  <input class="form-input" type="number" v-model.number="modifyForm.stop_loss_price" step="0.1">
+                  <button class="btn btn-sm btn-secondary" @click="modifyGrid">更新</button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label class="form-label">修改止盈价</label>
+                <div class="flex-between gap-8">
+                  <input class="form-input" type="number" v-model.number="modifyForm.take_profit_price" step="0.1">
+                  <button class="btn btn-sm btn-secondary" @click="modifyGrid">更新</button>
+                </div>
+              </div>
+              <button class="btn btn-danger" @click="stopGrid(detailGrid.grid_order_id)" style="width:100%;margin-top:12px;">⏹ 停止网格</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ==================== 历史记录 ==================== -->
+    <template v-if="page==='history'">
+      <div class="header-bar"><h1 class="page-title">历史记录</h1></div>
+      <div class="content">
+        <div class="stats-row">
+          <div class="stat-card"><div class="label">历史网格总数</div><div class="value">{{ allGrids.length }}</div></div>
+          <div class="stat-card"><div class="label">运行中</div><div class="value">{{ runningCount }}</div></div>
+          <div class="stat-card"><div class="label">已停止</div><div class="value">{{ stoppedCount }}</div></div>
+          <div class="stat-card"><div class="label">盈亏</div><div class="value" :class="historyPnl>=0?'green':'red'">{{ historyPnl>=0?'+':'' }}{{ fmt(historyPnl) }} USDT</div></div>
+        </div>
+        <div class="card" v-if="allGrids.length > 0">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>订单ID</th><th>交易对</th><th>方向</th><th>杠杆</th><th>状态</th><th>利润</th><th>区间</th><th>创建时间</th></tr></thead>
+              <tbody>
+                <tr v-for="g in allGrids" :key="g.grid_order_id" @click="g.status==='running'?openDetail(g.grid_order_id):null" :style="{cursor:g.status==='running'?'pointer':'default'}">
+                  <td class="text-muted">{{ g.grid_order_id }}</td><td>{{ g.symbol }}</td>
+                  <td><span class="tag" :class="g.direction">{{ directionLabel(g.direction) }}</span></td>
+                  <td>{{ g.leverage }}x</td>
+                  <td><span class="tag" :class="g.status==='running'?'long':'short'">{{ g.status==='running'?'运行中':'已结束' }}</span></td>
+                  <td :class="(g.total_pnl||0)>=0?'text-green':'text-red'">{{ (g.total_pnl||0)>=0?'+':'' }}{{ fmt(g.total_pnl||0) }}</td>
+                  <td class="text-muted">{{ fmt(g.price_lower) }}~{{ fmt(g.price_upper) }}</td>
+                  <td class="text-muted">{{ timeStr(g.created_at) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div v-else class="card" style="text-align:center;padding:60px;color:var(--text-muted);">暂无历史记录</div>
+      </div>
+    </template>
+
+    <!-- ==================== 系统设置 ==================== -->
+    <template v-if="page==='settings'">
+      <div class="header-bar"><h1 class="page-title">系统设置</h1></div>
+      <div class="content" style="max-width:600px;">
+        <div class="card">
+          <div class="card-title mb-16">🔑 API 密钥</div>
+          <div class="form-group">
+            <label class="form-label">API Key</label>
+            <input class="form-input" v-model="settings.api_key" placeholder="输入币安API Key">
+          </div>
+          <div class="form-group">
+            <label class="form-label">API Secret</label>
+            <input class="form-input" v-model="settings.api_secret" type="password" placeholder="输入币安API Secret">
+          </div>
+          <div class="form-group">
+            <label class="form-label">连接模式</label>
+            <div class="btn-group">
+              <button class="btn-option" :class="{active:settings.use_testnet}" @click="settings.use_testnet=true">测试网</button>
+              <button class="btn-option" :class="{active:!settings.use_testnet}" @click="settings.use_testnet=false">实盘</button>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title mb-16">⚙️ 默认参数</div>
+          <div class="form-group">
+            <label class="form-label">默认杠杆倍数</label>
+            <input class="form-input small" type="number" v-model.number="settings.default_leverage" min="1" max="75">
+          </div>
+          <div class="form-group">
+            <label class="form-label">默认单格收益率 (%)</label>
+            <input class="form-input small" type="number" v-model.number="settings.default_grid_profit_rate" min="0.1" max="10" step="0.1">
+          </div>
+          <div class="form-group">
+            <label class="form-label">最大杠杆限制</label>
+            <input class="form-input small" type="number" v-model.number="settings.max_leverage" min="1" max="75">
+          </div>
+          <div class="form-group">
+            <label class="form-label">最大亏损比例 (%)</label>
+            <input class="form-input small" type="number" v-model.number="settings.max_loss_ratio" min="1" max="100">
+          </div>
+        </div>
+        <button class="btn btn-primary" @click="saveSettings" :disabled="saving">💾 {{ saving ? '保存中...' : '保存设置' }}</button>
+        <div v-if="saveMsg" class="mt-8" :style="{color:saveOk?'var(--green)':'var(--red)'}">{{ saveMsg }}</div>
+      </div>
+    </template>
+
+  </main>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
